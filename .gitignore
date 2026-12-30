@@ -1,0 +1,21 @@
+# Build output
+bin/
+obj/
+publish/
+
+# Visual Studio / Rider
+.vs/
+.idea/
+*.user
+*.suo
+*.cache
+
+# Test and tooling side effects
+TestResults/
+*.trx
+*.log
+
+# OS noise
+Thumbs.db
+.DS_Store
+Desktop.ini

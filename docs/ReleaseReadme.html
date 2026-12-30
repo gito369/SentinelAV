@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel AV 1.0.0</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #0e1116; color: #e6edf3; }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 24px 64px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  p.lede { color: #8b949e; margin: 0 0 28px; font-size: 15px; }
+  section { background: #1c232d; border: 1px solid #2a3340; border-radius: 10px; padding: 20px 22px; margin: 14px 0; }
+  h2 { font-size: 15px; margin: 0 0 10px; color: #e6edf3; }
+  p, li { font-size: 14px; line-height: 1.55; color: #c9d1d9; }
+  code, pre { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
+  pre { background: #0e1116; border: 1px solid #2a3340; border-radius: 8px; padding: 12px 14px; overflow-x: auto; color: #e6edf3; }
+  a { color: #4c9aff; }
+  .muted { color: #8b949e; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  td { padding: 6px 10px 6px 0; border-bottom: 1px solid #232c38; vertical-align: top; }
+  td:first-child { white-space: nowrap; color: #8b949e; width: 190px; }
+  footer { margin-top: 28px; color: #8b949e; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sentinel AV</h1>
+  <p class="lede">Version 1.0.0 &middot; signature and heuristic antivirus for Windows &middot; .NET 8 (WPF)</p>
+
+  <section>
+    <h2>What is in this release</h2>
+    <ul>
+      <li>Five detection layers: SHA-256 hash signatures, extension heuristics, PE/entropy heuristics, byte-pattern signatures (hex + wildcard), YARA-style content rules.</li>
+      <li>Quick, full and custom-folder scans with progress, cancellation and persisted scan history.</li>
+      <li>Quarantine vault with XOR-obfuscated payloads, restore and permanent delete.</li>
+      <li>Real-time protection on Desktop, Documents, Downloads and Temp, with optional auto-quarantine.</li>
+      <li>Persistence audit (Run keys, startup folders, Winlogon, IFEO, services, scheduled tasks) run at startup and on demand.</li>
+      <li>Settings page: thresholds, exclusions, autostart, real-time and auto-quarantine toggles.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Requirements</h2>
+    <table>
+      <tr><td>Operating system</td><td>Windows 10 version 1809 or later, x64</td></tr>
+      <tr><td>Runtime (standard build)</td><td>.NET 8 Desktop Runtime (<code>dotnet-runtime-8.0</code> + <code>windowsdesktop-runtime-8.0</code>)</td></tr>
+      <tr><td>Runtime (portable build)</td><td>None - the executable is self-contained</td></tr>
+      <tr><td>Privileges</td><td>Standard user; run elevated only to scan folders you cannot otherwise read</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Installing</h2>
+    <p>The package is a ZIP archive; there is no installer. Extract it to a folder such as<br>
+    <code>%LOCALAPPDATA%\Programs\SentinelAV</code> and run <code>SentinelAV.exe</code>. Keep the <code>signatures</code>
+    folder next to the executable - the rule files are loaded from there.</p>
+    <p>To start with Windows, tick <em>Start Sentinel AV when I sign in to Windows</em> on the Settings page; this writes a
+    per-user Run key and needs no administrator rights.</p>
+    <p class="muted">User data (settings, scan history, quarantine vault) is stored in <code>%LOCALAPPDATA%\SentinelAV</code>.</p>
+  </section>
+
+  <section>
+    <h2>Signature updates</h2>
+    <p>The shipped database is loaded from <code>signatures\Signatures.db</code>. A user copy can override it:
+    place <code>Signatures.db</code> (or <code>BinarySignatures.db</code>) in <code>%LOCALAPPDATA%\SentinelAV</code>, or drop
+    additional <code>*.yar</code> files into <code>%LOCALAPPDATA%\SentinelAV\yara</code>, then press
+    <em>Reload</em> on the Signatures page.</p>
+  </section>
+
+  <section>
+    <h2>Uninstalling</h2>
+    <p>Turn off the start-up option, then delete the program folder and <code>%LOCALAPPDATA%\SentinelAV</code>.</p>
+  </section>
+
+  <footer>
+    No telemetry is collected. Quarantined files are obfuscated, not encrypted; treat the vault as a recovery aid, not as a
+    security boundary. This build is not code-signed, so Windows SmartScreen may warn on first launch.
+  </footer>
+</main>
+</body>
+</html>

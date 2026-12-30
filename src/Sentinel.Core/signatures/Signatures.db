@@ -1,0 +1,8 @@
+# Sentinel AV custom signature database
+# Format: SHA256 | RuleName | Severity | Description
+# Lines starting with '#' are comments.
+
+# Standard AV test file (harmless): lets you verify the engine end to end.
+275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f | EICAR-Test-File | High | Standard antivirus test string (harmless, detection test only)
+
+# Add your own known-bad hashes below in the same format.
