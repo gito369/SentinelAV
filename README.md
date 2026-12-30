@@ -115,4 +115,4 @@ with quoted literals or hex patterns using `??` wildcards, and conditions `N of 
 
 ## License
 
-No license file is included; all rights reserved by the author unless stated otherwise.
+Sentinel AV is released under the [MIT License](LICENSE). Copyright 2026 gito369.
