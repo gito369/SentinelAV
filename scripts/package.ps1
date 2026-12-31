@@ -33,7 +33,9 @@ $publish  = Join-Path $root "publish"
 $portable = Join-Path $publish "SentinelAV"
 $fx       = Join-Path $publish "SentinelAV-fx"
 $staging  = Join-Path $publish "staging"
-$zip      = Join-Path $publish "SentinelAV-1.0.0-win-x64.zip"
+$version  = [string]([xml](Get-Content -Raw (Join-Path $root "src\Sentinel.App\Sentinel.App.csproj"))).Project.PropertyGroup.Version
+$version  = $version.Trim()
+$zip      = Join-Path $publish "SentinelAV-$version-win-x64.zip"
 
 function Invoke-Publish([string]$outDir, [string[]]$extra) {
     if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }

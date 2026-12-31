@@ -61,7 +61,65 @@ or start `src/Sentinel.App/bin/Debug/net8.0-windows/SentinelAV.exe` directly.
 
 The `signatures` folder must sit next to the executable: rule files are loaded from
 `AppContext.BaseDirectory/signatures`. User rule overrides live in `%LOCALAPPDATA%\SentinelAV`
-(`Signatures.db`, `BinarySignatures.db`, `yara\*.yar`).
+(`Signatures.db`, `BinarySignatures.db`, `yara\*.yar`); when a user-layer file exists it takes
+precedence over the shipped one, and the shipped copy is used otherwise. Installing 1.1.0 over
+1.0.0 migrates the earlier shipped rules into the user layer once so nothing is lost.
+
+## Signature updates
+
+Sentinel AV can pull signed signature updates from a remote source. No account or API key is
+needed; the trust anchor is an Ed25519 public key compiled into the application
+(`SignatureUpdaterConfig.TrustedPublicKeyHex`), and the matching private key is held offline
+by the publisher and is never in the repository or the release.
+
+Source layout (HTTP(S) base URL or a local folder):
+
+```
+rules.json        manifest: schema, version, published, minAppVersion, files[{path, sha256, size}]
+signatures.json   { "algorithm": "Ed25519", "signature": "<base64>" } over the canonical payload
+Signatures.db     rule files listed in the manifest, under the same relative paths
+BinarySignatures.db
+yara/*.yar
+```
+
+The canonical payload signed is:
+
+```
+sentinel-av-signatures/1
+version:<version>
+published:<published>
+minAppVersion:<minAppVersion>
+<sha256> <size> <path>     (file list sorted by path)
+```
+
+Verification and installation, in order:
+
+1. `rules.json` is fetched, parsed and every path is checked (only `Signatures.db`,
+   `BinarySignatures.db` and `yara/*.yar` are accepted; traversal and drives are rejected).
+2. `signatures.json` is verified against the compiled-in public key. A manifest whose
+   signature does not verify is refused before any file is downloaded.
+3. Every listed file is downloaded and checked for exact size and SHA-256. One mismatch
+   refuses the whole update.
+4. The files are written to `%LOCALAPPDATA%\SentinelAV` via temp-file-then-move; the previous
+   files are restored if any write fails. `signature-update.json` records the installed version.
+5. The live scanner is reloaded; the shipped files next to the executable are never modified.
+
+The default source is `https://raw.githubusercontent.com/gito369/SentinelAV/signatures/`
+(branch `signatures`: the latest set at the branch root, older versions under `updates\<version>\`).
+**Check for updates** / **Install update** are on the Signatures page; the Settings page has
+enable, check-on-startup and a custom source URL.
+
+### Publishing an update
+
+```powershell
+powershell -File scripts/publish-signatures.ps1 -Version 1.0.1 `
+    -PrivateKey C:\path\to\sentinel-update-signing.key -OpenSsl C:\path\to\openssl.exe
+```
+
+The script hashes `src\Sentinel.Core\signatures` (or `-Source`), writes the manifest and the
+`yara\*.yar` entries, signs the canonical payload with OpenSSL and emits a ready-to-publish
+folder under `publish\signature-updates\<version>\`. Without a key it writes the unsigned
+manifest only. Bump `-Version`; clients only accept a version greater than the installed one.
 
 ## Packaging
 
@@ -76,6 +134,8 @@ Produces:
 | `publish\SentinelAV\` | self-contained single-file `SentinelAV.exe` (no runtime required) |
 | `publish\SentinelAV-fx\` | framework-dependent build (needs .NET 8 Desktop Runtime) |
 | `publish\SentinelAV-1.0.0-win-x64.zip` | portable build + signatures + release notes |
+
+`BouncyCastle.Cryptography.dll` (Ed25519 verification) ships next to the executables.
 
 Code signing is optional: set `SENTINEL_CERT_PFX` and `SENTINEL_CERT_PASSWORD` (or
 `SENTINEL_CERT_THUMBPRINT` for a certificate in the Windows store) and the script signs both

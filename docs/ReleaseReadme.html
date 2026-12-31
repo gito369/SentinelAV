@@ -62,10 +62,14 @@
 
   <section>
     <h2>Signature updates</h2>
-    <p>The shipped database is loaded from <code>signatures\Signatures.db</code>. A user copy can override it:
-    place <code>Signatures.db</code> (or <code>BinarySignatures.db</code>) in <code>%LOCALAPPDATA%\SentinelAV</code>, or drop
-    additional <code>*.yar</code> files into <code>%LOCALAPPDATA%\SentinelAV\yara</code>, then press
-    <em>Reload</em> on the Signatures page.</p>
+    <p>Signature updates are pulled from a remote source: <em>Check for updates</em> and <em>Install update</em> are on the
+    Signatures page. Every update is signed with the vendor key (Ed25519) and each file's SHA-256 is verified before
+    anything is installed; a manifest that does not verify is refused.</p>
+    <p>Installed rules go to <code>%LOCALAPPDATA%\SentinelAV</code> and take precedence over the copies shipped next to
+    the executable. You can still place <code>Signatures.db</code> / <code>BinarySignatures.db</code> there yourself, or
+    add your own <code>*.yar</code> files in <code>%LOCALAPPDATA%\SentinelAV\yara</code>. With no user-layer file the
+    shipped rule set is used. Turn updates off, choose whether to check on startup, or set a custom source URL on the
+    Settings page.</p>
   </section>
 
   <section>

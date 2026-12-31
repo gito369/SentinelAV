@@ -16,6 +16,17 @@ public sealed class AppSettings
     public bool EnableYaraRules { get; set; } = true;
     public bool EnableBinarySignatures { get; set; } = true;
 
+    // Signature updates (signed manifest pulled from UpdateSourceUrl).
+    public bool SignatureUpdatesEnabled { get; set; } = true;
+    public bool SignatureCheckOnStartup { get; set; } = true;
+    public string UpdateSourceUrl { get; set; } = DefaultUpdateSourceUrl;
+    public string LastSignatureCheckUtc { get; set; } = "";
+    // One-time migration marker: 1.0.0 read content rules from the folder next to the exe,
+    // the user layer in %LOCALAPPDATA% takes precedence from 1.1.0 onward.
+    public bool SignatureMigrationDoneV2 { get; set; } = false;
+
+    public const string DefaultUpdateSourceUrl = "https://raw.githubusercontent.com/gito369/SentinelAV/signatures/";
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
 
     public static AppSettings Load(string path)

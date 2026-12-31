@@ -15,6 +15,16 @@ internal static class Program
         var root = Path.Combine(Path.GetTempPath(), "sentinel-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
 
+        // Optional: verify a published, signed update folder through the real client path
+        // (used after scripts\publish-signatures.ps1; not part of the regular suite).
+        var verifyFolder = Environment.GetEnvironmentVariable("SENTINEL_VERIFY_UPDATE_FOLDER");
+        if (!string.IsNullOrWhiteSpace(verifyFolder))
+        {
+            var verified = await VerifyPublishedUpdate(verifyFolder!, root);
+            Console.WriteLine($"Passed: {_passed}, Failed: {_failed}");
+            return verified && _failed == 0 ? 0 : 1;
+        }
+
         try
         {
             var sigPath = Path.Combine(root, "Signatures.db");
@@ -225,6 +235,8 @@ internal static class Program
             var audit = PersistenceAuditor.Run();
             Test("persistence audit runs", audit.Count >= 0);
             Test("extract executable path handles quoted commands", PersistenceAuditor.ExtractExecutablePath("\"C:\\Program Files\\App\\app.exe\" --silent") == @"C:\Program Files\App\app.exe");
+
+            await SignatureUpdaterTests(root);
         }
         finally
         {
@@ -235,6 +247,211 @@ internal static class Program
         Console.WriteLine($"Passed: {_passed}, Failed: {_failed}");
         return _failed == 0 ? 0 : 1;
     }
+
+    /// <summary>Signature update channel: manifest parsing, Ed25519 verification, staging, apply, rollback.</summary>
+    private static async Task SignatureUpdaterTests(string root)
+    {
+        const string publicKeyHex = "918017fdb7cc5342c97671a55b70ec36d537d43a4dbd977b74d8fa040c4909ac";
+
+        // Signed vector produced with the matching private key (OpenSSL Ed25519, pure).
+        const string vectorSignature = "G9sofHXJ8dzSOOZefv5Gw/xjliEkZCHqrpfuv5XhL7n/QEUCm78tNhiQHNIQPqtRH+6hQ8zgP6HxEy6J7CbhAA==";
+        var vector = new UpdateManifest { Version = "1.0.1", Published = "2026-12-31T00:00:00Z", MinAppVersion = "1.0.0" };
+        Test("canonical payload matches the signed vector", vector.CanonicalPayload == "sentinel-av-signatures/1\nversion:1.0.1\npublished:2026-12-31T00:00:00Z\nminAppVersion:1.0.0\n");
+        Test("ed25519 verifies the signed vector", Ed25519Verifier.VerifyHex(publicKeyHex, vector.CanonicalPayload, vectorSignature));
+        Test("ed25519 rejects a modified payload", !Ed25519Verifier.VerifyHex(publicKeyHex, vector.CanonicalPayload.Replace("1.0.1", "1.0.2"), vectorSignature));
+        Test("ed25519 rejects a wrong key", !Ed25519Verifier.VerifyHex(new string('0', 64), vector.CanonicalPayload, vectorSignature));
+
+        // Two-file vector: the ordered file list is part of the signed payload.
+        const string twoFileSig = "mXcS85AjL6bfp7tz/JdxLS6F5gaON29AOoeANLsOJ9t9B1C2ZHZpEO1R+Y/BAe3/SBA19cApxG89h7psxpwoAA==";
+        var twoFile = new UpdateManifest
+        {
+            Version = "1.0.1", Published = "2026-12-31T00:00:00Z", MinAppVersion = "1.0.0",
+            Files =
+            {
+                new UpdateFile { Path = "yara/new.yar", Sha256 = new string('b', 64), Size = 200 },
+                new UpdateFile { Path = "Signatures.db", Sha256 = new string('a', 64), Size = 100 }
+            }
+        };
+        Test("file order does not change the canonical payload", Ed25519Verifier.VerifyHex(publicKeyHex, twoFile.CanonicalPayload, twoFileSig));
+
+        // Manifest validation.
+        Test("manifest accepts rule paths", UpdateManifestSigner.IsSafeRelativePath("Signatures.db") && UpdateManifestSigner.IsSafeRelativePath("yara/new.yar"));
+        Test("manifest rejects traversal and stray paths",
+            !UpdateManifestSigner.IsSafeRelativePath("../evil.db")
+            && !UpdateManifestSigner.IsSafeRelativePath("yara/../evil.yar")
+            && !UpdateManifestSigner.IsSafeRelativePath("C:/Windows/evil.db")
+            && !UpdateManifestSigner.IsSafeRelativePath("other.db")
+            && !UpdateManifestSigner.IsSafeRelativePath("yara/evil.txt")
+            && !UpdateManifestSigner.IsSafeRelativePath("//server/share/yara/a.yar"));
+
+        // Version comparison.
+        Test("version compare handles multi-digit parts", SignatureUpdater.CompareVersions("1.10", "1.9") > 0 && SignatureUpdater.CompareVersions("1.0.1", "1.0.1") == 0 && SignatureUpdater.CompareVersions("1.0.0", "1.0.1") < 0);
+
+        // ---- End-to-end against a local directory source ----
+        var srcDir = Path.Combine(root, "update-source");
+        var userDir = Path.Combine(root, "user-layer");
+        var shippedDir = Path.Combine(root, "shipped-layer");
+        Directory.CreateDirectory(Path.Combine(srcDir, "yara"));
+        Directory.CreateDirectory(shippedDir);
+        Directory.CreateDirectory(userDir);
+
+        var updateHashPath = Path.Combine(srcDir, "Signatures.db");
+        File.WriteAllText(updateHashPath,
+            "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f | EICAR-Test-File | High | test string\n"
+            + "1111111111111111111111111111111111111111111111111111111111111111 | Update-Added-Rule | High | added by the signed update\n");
+        var updateYaraPath = Path.Combine(srcDir, "yara", "updates.yar");
+        File.WriteAllText(updateYaraPath, "rule Update_Marker { meta: severity = \"Low\" description = \"marker\" strings: $a = \"SENTINEL-UPDATE-MARKER\" condition: 1 of them }");
+        File.WriteAllText(Path.Combine(srcDir, "BinarySignatures.db"), "# no binary signatures\n");
+        File.WriteAllText(Path.Combine(shippedDir, "Signatures.db"), "# shipped\n");
+
+        var manifestV2 = new UpdateManifest
+        {
+            Version = "1.0.1", Published = "2026-12-31T00:00:00Z", MinAppVersion = "1.0.0",
+            Files =
+            {
+                new UpdateFile { Path = "Signatures.db", Sha256 = Sha256File(updateHashPath), Size = new FileInfo(updateHashPath).Length },
+                new UpdateFile { Path = "BinarySignatures.db", Sha256 = Sha256File(Path.Combine(srcDir, "BinarySignatures.db")), Size = new FileInfo(Path.Combine(srcDir, "BinarySignatures.db")).Length },
+                new UpdateFile { Path = "yara/updates.yar", Sha256 = Sha256File(updateYaraPath), Size = new FileInfo(updateYaraPath).Length }
+            }
+        };
+        void PublishSource(UpdateManifest m, string signature)
+        {
+            File.WriteAllText(Path.Combine(srcDir, "rules.json"), System.Text.Json.JsonSerializer.Serialize(m, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(Path.Combine(srcDir, "signatures.json"), "{\"signature\":\"" + signature + "\"}");
+        }
+
+        var updater = new SignatureUpdater(userDir, shippedDir, publicKeyHex);
+        PublishSource(manifestV2, twoFileSig); // wrong signature for this manifest
+        var bad = await updater.CheckAsync(srcDir, "1.0.0");
+        Test("update with a forged manifest signature is refused", bad.Error != null && !bad.UpdateAvailable);
+
+        PublishSource(manifestV2, vectorSignature); // signature of a different payload
+        bad = await updater.CheckAsync(srcDir, "1.0.0");
+        Test("update whose manifest does not match its signature is refused", bad.Error != null && !bad.UpdateAvailable);
+
+        // A correctly signed manifest (valid vector) has no files -> check fails cleanly.
+        var signedEmpty = new UpdateManifest { Version = "1.0.1", Published = "2026-12-31T00:00:00Z", MinAppVersion = "1.0.0",
+            Files = { new UpdateFile { Path = "Signatures.db", Sha256 = new string('a', 64), Size = 100 },
+                      new UpdateFile { Path = "yara/new.yar", Sha256 = new string('b', 64), Size = 200 } } };
+        PublishSource(signedEmpty, twoFileSig);
+        var missing = await updater.CheckAsync(srcDir, "1.0.0");
+        Test("signed manifest naming absent files fails cleanly", missing.Error != null && !missing.UpdateAvailable);
+
+        // ---- Positive path: a real signed manifest covering real files ----
+        // Vector generated offline with the matching private key for:
+        //   Signatures.db (1 byte "X") and yara/patched.yar (10 bytes "YYYYYYYYYY")
+        const string realSig = "MeFQyzb38l4kzzD5ix3t8BsZjPirvifHav39LtrWWNydLliPJQvDsW5OFS+k1s0miz78VztDt3bG3XwmbC8aAQ==";
+        var realDir = Path.Combine(root, "update-real");
+        Directory.CreateDirectory(Path.Combine(realDir, "yara"));
+        File.WriteAllText(Path.Combine(realDir, "Signatures.db"), "X");
+        File.WriteAllText(Path.Combine(realDir, "yara", "patched.yar"), "YYYYYYYYYY");
+        var realManifest = new UpdateManifest
+        {
+            Version = "1.0.1", Published = "2026-12-31T00:00:00Z", MinAppVersion = "1.0.0",
+            Files =
+            {
+                new UpdateFile { Path = "Signatures.db", Sha256 = Sha256File(Path.Combine(realDir, "Signatures.db")), Size = 1 },
+                new UpdateFile { Path = "yara/patched.yar", Sha256 = Sha256File(Path.Combine(realDir, "yara", "patched.yar")), Size = 10 }
+            }
+        };
+        File.WriteAllText(Path.Combine(realDir, "rules.json"), System.Text.Json.JsonSerializer.Serialize(realManifest, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(Path.Combine(realDir, "signatures.json"), "{\"signature\":\"" + realSig + "\"}");
+
+        var good = await updater.CheckAsync(realDir, "1.0.0");
+        Test("signed manifest with matching files is accepted and staged", good.UpdateAvailable && good.Error == null && good.LatestVersion == "1.0.1");
+
+        // Tamper with the staged file on disk: the download hash check must catch it.
+        File.WriteAllText(Path.Combine(realDir, "Signatures.db"), "Z"); // size still 1, hash differs
+        var tampered = await updater.CheckAsync(realDir, "1.0.0");
+        Test("downloaded file with a tampered hash is refused", tampered.Error != null && !tampered.UpdateAvailable);
+        File.WriteAllText(Path.Combine(realDir, "Signatures.db"), "X");
+
+        // Restage the good update, then apply it.
+        var again = await updater.CheckAsync(realDir, "1.0.0");
+        Test("restaged update is ready", again.UpdateAvailable);
+        var applied = updater.ApplyStaged();
+        Test("apply installs files into the user layer", applied.Success && File.ReadAllText(Path.Combine(userDir, "Signatures.db")) == "X"
+            && File.ReadAllText(Path.Combine(userDir, "yara", "patched.yar")) == "YYYYYYYYYY");
+        Test("apply writes the installed-version marker", updater.AppliedVersion == "1.0.1" && File.Exists(updater.StatePath));
+
+        // State survives a restart: a fresh updater reads the marker and reports up to date.
+        var updater2 = new SignatureUpdater(userDir, shippedDir, publicKeyHex);
+        updater2.LoadState();
+        Test("installed version is persisted across instances", updater2.AppliedVersion == "1.0.1");
+        Test("no second apply without a staged update", !updater2.ApplyStaged().Success);
+
+        // Downgrade / equal version: nothing to do.
+        var upToDate = await updater.CheckAsync(realDir, "1.0.0");
+        Test("same version reports up to date", !upToDate.UpdateAvailable && upToDate.Error == null);
+
+        // JSON round-trip through the parser the app uses: a manifest written by any tool
+        // with the documented field names must parse, and a case variant must also parse.
+        var parsedManifest = UpdateManifest.Parse(File.ReadAllText(Path.Combine(realDir, "rules.json")), out var parseEvil);
+        Test("manifest JSON round-trip parses", parsedManifest != null && parseEvil == "" && parsedManifest!.Files.Count == 2);
+        Test("manifest JSON accepts case-insensitive field names",
+            UpdateManifest.Parse("{\"Schema\":\"sentinel-av-signatures/1\",\"Version\":\"1.0.2\",\"Files\":[{\"Path\":\"Signatures.db\",\"Sha256\":\"" + new string('a', 64) + "\",\"Size\":1}]}", out _) != null);
+        Test("manifest JSON rejects unknown schema",
+            UpdateManifest.Parse("{\"schema\":\"other/1\",\"version\":\"1.0.2\",\"files\":[{\"path\":\"Signatures.db\",\"sha256\":\"" + new string('a', 64) + "\",\"size\":1}]}", out _) == null);
+
+        // Rollback: an apply whose destination cannot be written (a file blocks a directory)
+        // must leave the previously installed files untouched.
+        var blockedRoot = Path.Combine(root, "blocked");
+        var blockedUser = Path.Combine(blockedRoot, "user");
+        Directory.CreateDirectory(Path.Combine(blockedRoot, "src"));
+        Directory.CreateDirectory(blockedUser);
+        File.WriteAllText(Path.Combine(blockedUser, "Signatures.db"), "OLD");
+        // yara is a FILE in the user layer, so creating the yara directory for the update fails.
+        File.WriteAllText(Path.Combine(blockedUser, "yara"), "i am a file");
+        var rollbackManifest = new UpdateManifest
+        {
+            Version = "1.0.9", Published = "2026-12-31T00:00:00Z", MinAppVersion = "1.0.0",
+            Files =
+            {
+                new UpdateFile { Path = "Signatures.db", Sha256 = Sha256File(Path.Combine(blockedUser, "Signatures.db")), Size = 3 },
+                new UpdateFile { Path = "yara/p.yar", Sha256 = Sha256File(Path.Combine(blockedUser, "Signatures.db")), Size = 1 }
+            }
+        };
+        var blockedUpdater = new SignatureUpdater(blockedUser, shippedDir, publicKeyHex);
+        blockedUpdater.StageForTest(rollbackManifest, new Dictionary<string, byte[]>
+        {
+            ["Signatures.db"] = "NEW"u8.ToArray(),
+            ["yara/p.yar"] = "Q"u8.ToArray()
+        });
+        var rolled = blockedUpdater.ApplyStaged();
+        Test("apply fails when a destination is blocked", !rolled.Success && rolled.Error != null);
+        Test("rollback restores the old file when a later write fails",
+            File.ReadAllText(Path.Combine(blockedUser, "Signatures.db")) == "OLD" && blockedUpdater.AppliedVersion == "0");
+    }
+
+    /// <summary>Checks a published update folder end to end with the compiled-in trust anchor.</summary>
+    private static async Task<bool> VerifyPublishedUpdate(string folder, string root)
+    {
+        var userDir = Path.Combine(root, "user-layer");
+        var shippedDir = Path.Combine(root, "shipped-layer");
+        Directory.CreateDirectory(shippedDir);
+        var updater = new SignatureUpdater(userDir, shippedDir, SignatureUpdaterConfig.TrustedPublicKeyHex);
+        var check = await updater.CheckAsync(folder, "1.0.0");
+        Console.WriteLine($"  check: available={check.UpdateAvailable} latest={check.LatestVersion} error={check.Error ?? "-"}");
+        Test("published update is signed and accepted by the client key", check.UpdateAvailable && check.Error == null && check.Manifest != null);
+        if (check.Manifest != null)
+        {
+            Test("published update has at least one file", check.Manifest.Files.Count > 0);
+            foreach (var f in check.Manifest.Files) Console.WriteLine($"    {f.Path}  {f.Size} bytes  {f.Sha256[..12]}...");
+        }
+        if (!check.UpdateAvailable) return false;
+        var applied = updater.ApplyStaged();
+        Console.WriteLine($"  apply: success={applied.Success} version={applied.Version} error={applied.Error ?? "-"}");
+        Test("published update applies into the user layer", applied.Success && updater.AppliedVersion == check.LatestVersion);
+        Test("applied files match the manifest hashes", check.Manifest!.Files.All(f =>
+        {
+            var dest = Path.Combine(userDir, f.Path.Replace('/', Path.DirectorySeparatorChar));
+            return File.Exists(dest) && Sha256File(dest) == f.Sha256.ToLowerInvariant();
+        }));
+        return applied.Success;
+    }
+
+    private static string Sha256File(string path)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
 
     private static void Test(string name, bool condition)
     {

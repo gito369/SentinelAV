@@ -99,6 +99,12 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _scanCts;
     private bool _scanning;
 
+    // Update-check state: one check at a time; the banner shows the latest outcome.
+    private bool _updateChecking;
+    private bool _updateReady;
+    private UpdateManifest? _pendingManifest;
+    private bool _startupCheckDone;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -126,6 +132,12 @@ public partial class MainWindow : Window
             LoadSettingsToUi();
             RefreshHistory();
             RefreshPersistenceAudit(); // one audit at startup; the dashboard banner shows flagged entries
+            RefreshUpdateBanner();
+            if (App.Settings.SignatureUpdatesEnabled && App.Settings.SignatureCheckOnStartup && !_startupCheckDone)
+            {
+                _startupCheckDone = true;
+                _ = CheckForSignatureUpdatesAsync(silent: true);
+            }
         };
         Closed += (_, _) => _scanCts?.Cancel();
     }
@@ -484,10 +496,138 @@ public partial class MainWindow : Window
     private void BtnReloadSigs_Click(object sender, RoutedEventArgs e)
     {
         int before = App.Signatures.Count;
-        App.Signatures.Reload();
-        string content = App.ReloadContentRules();
+        string summary = App.ReloadSignatures();
         RefreshSignatures();
-        SigStatusText.Text = $"Reloaded: {App.Signatures.Count} hash signature(s) ({App.Signatures.Count - before:+0;-0;0}), {content}.";
+        SigStatusText.Text = $"Reloaded: {App.Signatures.Count} hash signature(s) ({App.Signatures.Count - before:+0;-0;0}), {summary}.";
+    }
+
+    // ---------- Signature updates ----------
+
+    /// <summary>Shows the installed signature version and the last check outcome on the Signatures page.</summary>
+    private void RefreshUpdateBanner()
+    {
+        var installed = App.Updater.AppliedVersion;
+        string layer = App.Updater.HasUserLayer ? "user layer (signed update)" : "shipped with the app";
+        UpdateVersionText.Text = installed == "0"
+            ? $"Signatures: shipped build, no update installed"
+            : $"Signatures: version {installed} installed ({layer})";
+
+        if (_pendingManifest != null)
+        {
+            UpdateStatusText.Text = $"Update {_pendingManifest.Version} is ready to install "
+                + $"({_pendingManifest.Files.Count} file(s)). Click Install update.";
+            BtnApplyUpdate.IsEnabled = _updateReady && !_updateChecking;
+        }
+        else if (string.IsNullOrEmpty(UpdateStatusText.Text))
+        {
+            UpdateStatusText.Text = App.Settings.SignatureUpdatesEnabled
+                ? "Updates are signed with the vendor key and verified before install."
+                : "Signature updates are disabled in Settings.";
+            BtnApplyUpdate.IsEnabled = false;
+        }
+    }
+
+    private async void BtnCheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        await CheckForSignatureUpdatesAsync(silent: false);
+    }
+
+    private async void BtnApplyUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateChecking || !_updateReady) return;
+        _updateChecking = true;
+        BtnApplyUpdate.IsEnabled = false;
+        BtnCheckUpdates.IsEnabled = false;
+        UpdateStatusText.Text = "Installing signature update...";
+        try
+        {
+            var result = await Task.Run(() => App.Updater.ApplyStaged());
+            if (!result.Success)
+            {
+                UpdateStatusText.Text = "Update failed: " + (result.Error ?? "unknown error");
+                return;
+            }
+            _updateReady = false;
+            _pendingManifest = null;
+            string summary = App.ApplyUpdateResult(result);
+            RefreshSignatures();
+            UpdateStatusText.Text = summary;
+            SigStatusText.Text = summary;
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Text = "Update failed: " + ex.Message;
+        }
+        finally
+        {
+            _updateChecking = false;
+            BtnCheckUpdates.IsEnabled = true;
+            RefreshUpdateBanner();
+        }
+    }
+
+    /// <summary>
+    /// Checks the configured source for a signed signature update. A silent startup check
+    /// only reports a result when an update is available or the check failed; a manual
+    /// check always reports. Downloading and signature verification happen off the UI thread.
+    /// </summary>
+    private async Task CheckForSignatureUpdatesAsync(bool silent)
+    {
+        if (_updateChecking) return;
+        _updateChecking = true;
+        BtnCheckUpdates.IsEnabled = false;
+        BtnApplyUpdate.IsEnabled = false;
+        if (!silent) UpdateStatusText.Text = "Checking for signature updates...";
+        try
+        {
+            var source = App.Settings.UpdateSourceUrl;
+            var result = await Task.Run(() => App.Updater.CheckAsync(source, AppVersion));
+            App.Settings.LastSignatureCheckUtc = DateTime.UtcNow.ToString("O");
+            App.Settings.Save(App.SettingsPath);
+
+            if (result.Error != null)
+            {
+                UpdateStatusText.Text = result.Error;
+                _pendingManifest = null;
+                _updateReady = false;
+                return;
+            }
+            if (result.UpdateAvailable && result.Manifest != null)
+            {
+                _pendingManifest = result.Manifest;
+                _updateReady = true;
+                UpdateStatusText.Text = $"Update {result.LatestVersion} is available "
+                    + $"({result.FileCount} file(s), {(result.TotalBytes / 1024.0):F1} KB). Click Install update.";
+                SigStatusText.Text = UpdateStatusText.Text;
+            }
+            else
+            {
+                _pendingManifest = null;
+                _updateReady = false;
+                App.Updater.ClearStaged();
+                UpdateStatusText.Text = result.Message;
+                if (!silent) SigStatusText.Text = result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Text = "Update check failed: " + ex.Message;
+        }
+        finally
+        {
+            _updateChecking = false;
+            BtnCheckUpdates.IsEnabled = true;
+            BtnApplyUpdate.IsEnabled = _updateReady;
+        }
+    }
+
+    private static string AppVersion
+    {
+        get
+        {
+            var v = typeof(MainWindow).Assembly.GetName().Version;
+            return v == null ? "1.0.0" : $"{v.Major}.{v.Minor}.{v.Build}";
+        }
     }
 
     private void BtnAddSig_Click(object sender, RoutedEventArgs e)
@@ -672,6 +812,12 @@ public partial class MainWindow : Window
         PeThresholdBox.Text = s.PeAnomalyThreshold.ToString();
         ExcludedPathsBox.Text = string.Join(Environment.NewLine, s.ExcludedPaths);
         ExcludedExtsBox.Text = string.Join(", ", s.ExcludedExtensions);
+        SetCheck(ChkSignatureUpdates, s.SignatureUpdatesEnabled);
+        SetCheck(ChkSignatureCheckOnStartup, s.SignatureCheckOnStartup);
+        UpdateSourceBox.Text = s.UpdateSourceUrl;
+        SignatureUpdatedText.Text = s.LastSignatureCheckUtc.Length > 0
+            ? $"Last check: {DateTime.Parse(s.LastSignatureCheckUtc, null, System.Globalization.DateTimeStyles.RoundtripKind).ToLocalTime():g}"
+            : "No signature check has run yet.";
         SettingsStatusText.Text = $"Settings file: {App.SettingsPath}";
     }
 
@@ -697,6 +843,15 @@ public partial class MainWindow : Window
         s.AutoQuarantineRealtime = ChkAutoQuarantine.IsChecked == true;
         s.EnableYaraRules = ChkEnableYara.IsChecked == true;
         s.EnableBinarySignatures = ChkEnableBinary.IsChecked == true;
+        s.SignatureUpdatesEnabled = ChkSignatureUpdates.IsChecked == true;
+        s.SignatureCheckOnStartup = ChkSignatureCheckOnStartup.IsChecked == true;
+        var source = UpdateSourceBox.Text.Trim();
+        if (source.Length > 0 && !IsValidUpdateSource(source))
+        {
+            SettingsStatusText.Text = "Update source must be an https:// URL or a local folder path.";
+            return;
+        }
+        s.UpdateSourceUrl = source.Length > 0 ? source : AppSettings.DefaultUpdateSourceUrl;
         s.EntropyThreshold = (int)Math.Round(entropy * 1000);
         s.PeAnomalyThreshold = pe;
         s.ExcludedPaths = ExcludedPathsBox.Text
@@ -713,12 +868,22 @@ public partial class MainWindow : Window
             .ToList();
 
         App.ApplySettings();
-        App.ReloadContentRules();
+        App.ReloadSignatures();
         RefreshSignatures();
+        RefreshUpdateBanner();
         SettingsStatusText.Text = "Settings saved and applied.";
     }
 
     // ---------- Helpers ----------
+
+    private static bool IsValidUpdateSource(string source)
+    {
+        if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+            source.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return Uri.TryCreate(source, UriKind.Absolute, out _);
+        // A local folder path (development / offline mirror).
+        return source.Length >= 3 && (source[1] == ':' || source.StartsWith(@"\\"));
+    }
 
     private static string FormatSize(long bytes)
     {

@@ -15,4 +15,10 @@
     </None>
   </ItemGroup>
 
+  <!-- Ed25519 verification for signed signature-update manifests.
+       Restored into the project-local packages folder; sentinel.dll is published next to the exe. -->
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+
 </Project>
