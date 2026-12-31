@@ -1,0 +1,23 @@
+{
+    "schema":  "sentinel-av-signatures/1",
+    "version":  "1.0.1",
+    "published":  "2026-12-31T01:44:47Z",
+    "minAppVersion":  "1.0.0",
+    "files":  [
+                  {
+                      "path":  "Signatures.db",
+                      "sha256":  "c7c6e0128ec0ccac2ac5c4945271ffc25abf3f124b28534c985e1618af741708",
+                      "size":  423
+                  },
+                  {
+                      "path":  "BinarySignatures.db",
+                      "sha256":  "1ba70ef69d588ce9179f1ed9f134e19a45a3e3af46120af7d789e388cdb83635",
+                      "size":  310
+                  },
+                  {
+                      "path":  "yara/Default.yar",
+                      "sha256":  "43450b714a1a1ddb522b55b3db0a70dd88f63d7a4791cc76f8a1a110ecf6c787",
+                      "size":  1431
+                  }
+              ]
+}

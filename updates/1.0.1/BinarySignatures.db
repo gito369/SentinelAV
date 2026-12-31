@@ -1,0 +1,9 @@
+# Sentinel AV binary signature database
+# Format:
+#   [Rule Name]
+#   severity = Low|Medium|High
+#   description = text
+#   pattern = 4D 5A ?? 90 ?? 00 00 00
+#   offset = 0        (optional, byte offset from start of file)
+#
+# Pattern tokens: two hex digits per byte; ?? = any byte; A? / ?F = nibble wildcard.
